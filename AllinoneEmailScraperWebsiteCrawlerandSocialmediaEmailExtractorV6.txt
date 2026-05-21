@@ -1,0 +1,904 @@
+import time
+import re
+import os
+import datetime
+import threading
+import urllib.parse
+import pickle
+import random
+import sys
+import atexit
+from queue import Queue
+from urllib.parse import urlparse
+import requests
+from io import BytesIO
+import openpyxl
+import pytesseract
+from PIL import Image
+from threading import Lock
+from playwright.sync_api import sync_playwright
+
+# --- CONSTANTS ---
+EMAIL_REGEX = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+FILTER_STRINGS = [
+    "@3x.dd058ad.webp", "@sentry.wixpress.com", "@sentry.io", "@webador.com", "@o160250.ingest.sentry.io", "@company.com", "@domain.com", "@yourname.com", "@1.2x.jpg", "@o13855.ingest.us.sentry.io", "@o293668.ingest.us.sentry.io",
+    "@desktop.18a548be03ca5139fa98.js", "@o28395.ingest.sentry.io", "@desktop.c60898a3abec08181f9a.js", "@0.5x.png", "@2x-100.jpg", "@4x-100.jpg", "@1x.jpg", "@1.2x.png",
+    "@1x.png", "@desktop.d2cdecded3ad5a997886.js", "@2x.b25d43a.webp", "@desktop.ts", "@latinotype.com", "@example.org", "@2x.gif", "@o485653.ingest.sentry.io",
+    "@desktop.b7c17169f2b819cf186b.js", "@desktop.ts", "@desktop.455cae0c.svg", "@jovanny.ru",
+    "@2x.ccef81f.png", "@desktop.57e6d187c0c45cb2bfcd.js", "@2x.png", "@desktop.37f2fc45a74ce13cd6f1.js", "@issacertifiedtrainer.com", "@issaonline.com",
+    "@desktop.f3754970727b2c51a432.js", "@3x.450dd0d.png", "@desktop.ecda7267.svg", "@300x.png", "@glossgenius.com",
+    "@desktop.21e618fde27364c6e418.js", "@desktop.21e618fde27364c6e418.js", "@o245176.ingest.sentry.io", "@o485653.ingest.sentry.io",
+    "@desktop.b346bfd4d9137b1559e5.js", "@desktop.e5ea6dcab64ed85fddb7.js", "@EMAILADDRESS.COM", "@2x-scaled.png", "@website.com", "@domain.ext",
+    "@desktop.17d24ab5217411b6d4a7.js", "@desktop.bc430315f652ccd940a4.js", "@4x.png", "@2x2.jpg", "@4x.png", "@2x2.jpg","@o17585.ingest.us.sentry.io",
+    "@desktop.8fc43891297a2529bf20.js", "@desktop.ee25e300e28475a42a17.js", "@o37417.ingest.sentry.io", "@o61919.ingest.us.sentry.io",
+    "@desktop.ee25e300e28475a42a17.js", "@example.com", "@mail.instagram.com", "@o4505290921410560.ingest.sentry.io",
+    "@desktop.d4936f3e04c29bbdb2ae.js", "@desktop.4fa73f92aff03e69de50.js", "@atom.com", "@o162821.ingest.sentry.io", "@o485653.ingest.sentry.io",
+    "@3x.450dd0d.png, serp-meta__icon_type_map@desktop.ecda7267.svg", "@desktop.f5b248d05ae68fb1e8b6.js",
+    "@desktop.f08a26aa4a64f723aaaa.js", "@desktop.40ab0b5c5343c17a6e10.js", "@desktop.4d199146ebb7f7a6cd23.js", "@o1412351.ingest.sentry.io",
+    "@desktop.4b09a8fc9d822d1e5909.js", "@desktop.209e69eb51db4d704027.js", "@desktop.87802e134d0e7db05692.js",
+    "@desktop.7a66319fb4ecfac75ebf.js", "@desktop.56f574caf8ac5dcb47cf.js", "@desktop.89090d30c1cb77975ecd.js", "@sentry.dhgate.com",
+    "@desktop.2d0e761c341592ff72c9.js", "@desktop.7bc5793eb31ac463ed34.js", "@desktop.2d0e761c341592ff72c9.js", "@o477720.ingest.sentry.io",
+    "@sentry-next.wixpress.com", "@2x-202403150757.png", "@o28395.ingest.us.sentry.io", "@mystore.com", "@-Reps.jpg", "@2x.webp",
+    "@latofonts.com", "@godaddy.com", "@astigmatic.com", "@o61919.ingest.sentry.io", "@aldusleaf.org", "@sentry.gumtree.cloud", "@o282387.ingest.us.sentry.io", "@sentry.utils.inputhealth.com",
+    "@schedulista.com", "@eyebytes.com", "@afternic.com", "@micahrich.com", "@rfuenzalida.com", "@2x.jpg", "@3x.png", "@group.calendar.google.com",
+    "@ndiscovered.com", "@pixelspread.com", "@indiantypefoundry.com", "@2x.jpeg", "@o4506225101766656.ingest.sentry.io","@o46801.ingest.us.sentry.io"
+]
+
+
+IMAGE_EXTENSIONS = (
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".js",
+    ".png.avif", ".jpg.avif", ".avif", "2x.avif"
+)
+
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 13_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.4 Safari/605.1.15",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 Edg/122.0.0.0",
+]
+
+VIEWPORTS = [
+    {"width": 1366, "height": 768}, {"width": 1440, "height": 900},
+    {"width": 1536, "height": 864}, {"width": 1920, "height": 1080},
+    {"width": 1280, "height": 800}, {"width": 1600, "height": 900},
+]
+
+BLOCK_INDICATORS = [
+    "cf-browser-verification", "just a moment", "enable javascript",
+    "checking your browser", "ddos-guard", "bot protection",
+    "access denied", "403 forbidden", "captcha"
+]
+
+KEYWORDS_TO_FILTER = [
+    "John.Smith", "JohnSmith", "jane.doe", "JSmith", "jdoe", "john",
+    "First.Last", "FirstLast", "j.doe", "xxxx", "janedoe", "first",
+    "Jane", "webmaster", "flast", "last"
+]
+
+REMOVE_EMAILS = [
+    "typesetit@att.net", "abuse@bodis.com", "example@mysite.com", "hello@businessname.com", "sales@youcanbook.me", "yourdomain@mail.com", "username@gmail.com", "myemail@mailservice.com",
+    "wweeiihhuuaanngg@gmail.com", "impallari@gmail.com", "aliappdev@service.alibaba.com", "email@yourmail.com", "info@email.com","youremail@emails.com","yourname@example.org",
+    "user@domain.com", "jane.smith@gmail.com", "hello@yourdomain.com", "info@latinotype.com", "example@mail.com", "info@ouraddress.com", "yourname@gmail.com", "info@yourdomain.com"
+    "noreply@blogger.com", "example@gmail.com", "example@gmail.com", "yourname@yourdomain.com", "email@address.com", "you@gmail.com", "yourname@email.com", "your.email@address.com", "me@gmail.com",
+    "c_e59010e3a02ffecc72c5aa961e3371a253c68c4d440e2ea29f9d85de8e43ef89@group.calendar.google.com",
+    "chenowith52@gmail.com", "test@gmail.com", "support@zumba.com", "test@test.com", "example@email.com", "info@mydomain.com", "mymail@mailservice.com", "youremail@yourdomain.com",
+    "test@mail.com", "jonpinhorn.typedesign@gmail.com", "amkryukov@gmail.com", "email@email.com", "name@email.com", "info@my-domain.com", "info@website.com", "info@yoursite.com",
+    "046c982186afa15dc9513490293d26b1@o37417.ingest.sentry.io", "team@latofonts.com", "yourname@yourdomain.com", "info@test.com", "Youremail@address.com", "email@example.net",
+    "anapbm@gmail.com", "hi@typemade.mx", "dave@lab6.com", "sample@gmail.com", "some@gmail.com", "myUser@email.com", "you@email.com", "yourmail@yourdomain.com",
+    "contact@sansoxygen.com", "your@email.com", "pr@zumba.com", "privacy@herbalife.com", "youname@email.com", "mymail@mailservice.com", "youremail@email.com", "username@email.com",
+    "filler@godaddy.com", "info@mysite.com", "myemail@mydomain.com", "email@domain.com", "info@yourstore.com", "hello@email.com", "me@email.com", "my@email.com", "me@mail.com",
+    "myemail@mydomain.com", "kamran.a@wellnessliving.com", "mmccormick@contoso.com", "y@gmail.com", "example@domain.com", "you@address.com", "contact@mysite.com", "name@yoursite.com"
+]
+REMOVE_EMAILS_SET = set(e.lower() for e in REMOVE_EMAILS)
+
+# --- GLOBALS ---
+website_email_dict = {}
+dict_lock = Lock()
+processed_count = 0
+total_urls = 0
+stop_event = threading.Event()  # Ye flag manual stop track karega
+
+
+# --- BACKUP FUNCTION ---
+def save_live_backup():
+    """Ye function call hoga jab bhi code band hone wala ho ya manual stop kiya jaye."""
+    try:
+        with dict_lock:
+            if website_email_dict:
+                with open("live_backup.pkl", "wb") as f:
+                    pickle.dump(website_email_dict, f)
+    except Exception as e:
+        pass
+
+
+# Register function to run automatically when the script exits normally or forcefully
+atexit.register(save_live_backup)
+
+
+# --- HELPER FUNCTIONS ---
+def get_random_user_agent():
+    return random.choice(USER_AGENTS)
+
+
+def get_random_viewport():
+    return random.choice(VIEWPORTS)
+
+
+def get_stealth_scripts():
+    return [
+        "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });",
+        """
+        Object.defineProperty(navigator, 'plugins', {
+            get: () => {
+                return [
+                    { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
+                    { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
+                    { name: 'Native Client', filename: 'internal-nacl-plugin', description: '' }
+                ];
+            }
+        });
+        """,
+        "Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });",
+        f"Object.defineProperty(navigator, 'hardwareConcurrency', {{ get: () => {random.choice([4, 8, 12, 16])} }});",
+        f"Object.defineProperty(navigator, 'deviceMemory', {{ get: () => {random.choice([4, 8, 16])} }});",
+        "window.chrome = { runtime: {}, loadTimes: function() {}, csi: function() {}, app: {} };",
+        """
+        const originalQuery = window.navigator.permissions.query;
+        window.navigator.permissions.query = (parameters) => (
+            parameters.name === 'notifications' ? Promise.resolve({ state: Notification.permission }) : originalQuery(parameters)
+        );
+        """,
+        """
+        const getParameter = WebGLRenderingContext.prototype.getParameter;
+        WebGLRenderingContext.prototype.getParameter = function(parameter) {
+            if (parameter === 37445) return 'Intel Inc.';
+            if (parameter === 37446) return 'Intel Iris OpenGL Engine';
+            return getParameter.apply(this, [parameter]);
+        };
+        """,
+    ]
+
+
+def apply_stealth_scripts(page):
+    for script in get_stealth_scripts():
+        try:
+            page.add_init_script(script)
+        except Exception:
+            pass
+
+
+def get_random_headers():
+    ua = get_random_user_agent()
+    accept_languages = ["en-US,en;q=0.9", "en-GB,en;q=0.8", "en-US,en;q=0.7,fr;q=0.3"]
+    return {
+        "User-Agent": ua,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": random.choice(accept_languages),
+        "Accept-Encoding": "gzip, deflate, br",
+        "Connection": "keep-alive",
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+        "Cache-Control": "max-age=0",
+        "DNT": "1",
+    }
+
+
+def create_stealth_context(browser, cookies=None):
+    ua = get_random_user_agent()
+    viewport = get_random_viewport()
+    context = browser.new_context(
+        user_agent=ua,
+        viewport=viewport,
+        locale="en-US",
+        timezone_id="America/New_York",
+        ignore_https_errors=True,
+        java_script_enabled=True,
+        bypass_csp=True,
+        accept_downloads=False,  # Block all auto-downloading
+        extra_http_headers={
+            "Accept-Language": "en-US,en;q=0.9",
+            "sec-ch-ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"Windows"'
+        }
+    )
+
+    # Strictly block external apps like Outlook (mailto), Phone (tel) from launching
+    context.route(re.compile(r"^(mailto|tel|intent):", re.IGNORECASE), lambda route: route.abort())
+
+    if cookies:
+        try:
+            clean_cookies = []
+            for c in cookies:
+                if 'expiry' in c:
+                    c['expires'] = float(c.pop('expiry'))
+                if 'sameSite' in c and c['sameSite'] not in ['Strict', 'Lax', 'None']:
+                    c.pop('sameSite')
+                clean_cookies.append(c)
+            context.add_cookies(clean_cookies)
+        except Exception as e:
+            print(f"Cookie application error: {e}")
+    return context
+
+
+def smart_wait(page, min_sec=1.5, max_sec=3.5):
+    try:
+        page.wait_for_load_state("networkidle", timeout=15000)
+    except Exception:
+        pass
+    time.sleep(random.uniform(min_sec, max_sec))
+
+
+def goto_with_retry(page, url, retries=3, timeout=60000):
+    for attempt in range(1, retries + 1):
+        try:
+            page.goto(url, timeout=timeout, wait_until="domcontentloaded")
+            smart_wait(page)
+            return True
+        except Exception:
+            if attempt < retries:
+                backoff = random.uniform(3.0 * attempt, 6.0 * attempt)
+                time.sleep(backoff)
+    return False
+
+
+def is_page_blocked(page):
+    try:
+        title = (page.title() or "").lower()
+        content_snippet = page.evaluate("document.body.innerText.slice(0, 500)").lower()
+        combined = title + " " + content_snippet
+        for indicator in BLOCK_INDICATORS:
+            if indicator in combined:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def human_mouse_move(page, target_x=None, target_y=None):
+    try:
+        viewport = page.viewport_size or {"width": 1366, "height": 768}
+        start_x = random.randint(100, viewport["width"] - 200)
+        start_y = random.randint(100, viewport["height"] - 200)
+        end_x = target_x or random.randint(100, viewport["width"] - 100)
+        end_y = target_y or random.randint(100, viewport["height"] - 100)
+        steps = random.randint(8, 15)
+        for i in range(steps):
+            t = i / steps
+            x = int(start_x + (end_x - start_x) * t + random.randint(-8, 8))
+            y = int(start_y + (end_y - start_y) * t + random.randint(-8, 8))
+            page.mouse.move(x, y)
+            time.sleep(random.uniform(0.03, 0.09))
+        page.mouse.move(end_x, end_y)
+    except Exception:
+        pass
+
+
+def human_scroll(page):
+    try:
+        scroll_y = 0
+        while True:
+            chunk = random.randint(200, 500)
+            scroll_y += chunk
+            page.evaluate(f"window.scrollTo(0, {scroll_y});")
+            if random.random() < 0.15:
+                back = random.randint(50, 150)
+                page.evaluate(f"window.scrollTo(0, {scroll_y - back});")
+                time.sleep(random.uniform(0.5, 1.2))
+                page.evaluate(f"window.scrollTo(0, {scroll_y});")
+            time.sleep(random.uniform(0.8, 2.2))
+            new_height = page.evaluate("document.body.scrollHeight")
+            if scroll_y >= new_height:
+                break
+    except Exception:
+        pass
+
+
+def filter_emails(email_list, filter_list=FILTER_STRINGS):
+    filtered = []
+    for email in email_list:
+        email_lower = email.lower()
+        if any(sub in email for sub in filter_list):
+            continue
+        if email_lower.endswith(IMAGE_EXTENSIONS):
+            continue
+        filtered.append(email)
+    return filtered
+
+
+def extract_text_from_image(image):
+    return pytesseract.image_to_string(image)
+
+
+def scrape_emails_from_page_source(page_source):
+    emails = re.findall(EMAIL_REGEX, page_source, re.IGNORECASE)
+    try:
+        decoded_source = urllib.parse.unquote(page_source)
+        decoded_emails = re.findall(EMAIL_REGEX, decoded_source, re.IGNORECASE)
+        emails.extend(decoded_emails)
+    except Exception:
+        pass
+    return list(set(emails))
+
+
+def extract_emails_from_image(image_url):
+    try:
+        response = requests.get(image_url, headers=get_random_headers())
+        img = Image.open(BytesIO(response.content))
+        text = extract_text_from_image(img)
+        return re.findall(EMAIL_REGEX, text, re.IGNORECASE)
+    except Exception:
+        return []
+
+
+def is_internal_link(link, base_domain):
+    parsed_link = urlparse(link)
+    return parsed_link.netloc == base_domain
+
+
+def extract_emails_with_waits_and_decoding(page):
+    emails = set()
+    try:
+        page.wait_for_selector("body", timeout=15000)
+    except Exception:
+        pass
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight/2);")
+    time.sleep(random.uniform(2.5, 4.0))
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight);")
+    time.sleep(random.uniform(2.5, 3.5))
+    page_source = page.content()
+    emails.update(scrape_emails_from_page_source(page_source))
+    try:
+        elements = page.locator(" //*[@href]").element_handles()
+        for el in elements:
+            href = el.get_attribute("href")
+            if href:
+                decoded_href = urllib.parse.unquote(href)
+                found = re.findall(EMAIL_REGEX, decoded_href, re.IGNORECASE)
+                emails.update(found)
+    except Exception:
+        pass
+    return list(emails)
+
+
+def extract_linktree_specific_emails(page):
+    emails = set()
+    try:
+        elements = page.locator("//a[starts-with(@href, 'mailto:')]").element_handles()
+        for el in elements:
+            href = el.get_attribute("href")
+            if href:
+                email = href.replace("mailto:", "").split("?")[0].strip()
+                if re.match(EMAIL_REGEX, email, re.IGNORECASE):
+                    emails.add(email)
+    except Exception:
+        pass
+    try:
+        elements = page.locator("//p | //span | //h1 | //h2 | //a").element_handles()
+        for el in elements:
+            text = el.inner_text()
+            if text and "@" in text:
+                found = re.findall(EMAIL_REGEX, text, re.IGNORECASE)
+                emails.update(found)
+    except Exception:
+        pass
+    try:
+        scripts = page.locator("script").element_handles()
+        for script in scripts:
+            content = script.inner_html()
+            if content and "@" in content:
+                decoded = urllib.parse.unquote(content)
+                found = re.findall(EMAIL_REGEX, decoded, re.IGNORECASE)
+                emails.update(found)
+    except Exception:
+        pass
+    return list(emails)
+
+
+def get_emails_without_login(url):
+    try:
+        response = requests.get(url, headers=get_random_headers(), timeout=10)
+        return scrape_emails_from_page_source(response.text)
+    except Exception:
+        return []
+
+
+def extract_links_with_playwright(page, base_url):
+    try:
+        success = goto_with_retry(page, base_url)
+        if not success or is_page_blocked(page):
+            return [], [], [], [], []
+
+        try:
+            page.wait_for_selector("a", timeout=15000)
+        except Exception:
+            pass
+
+        elements = page.locator("a").element_handles()
+        base_domain = urlparse(base_url).netloc
+        internal_links = []
+        facebook_links = []
+        instagram_links = []
+        youtube_links = []
+        linktree_links = []
+
+        for element in elements:
+            href = element.get_attribute('href')
+            if not href:
+                continue
+            href_lower = href.lower()
+            if href_lower.startswith(('mailto:', 'tel:', 'javascript:')):
+                continue
+            if 'facebook.com' in href_lower:
+                facebook_links.append(href)
+            elif 'instagram.com' in href_lower:
+                instagram_links.append(href)
+            elif 'youtube.com' in href_lower or 'youtu.be' in href_lower:
+                youtube_links.append(href)
+            elif 'linktr.ee' in href_lower:
+                linktree_links.append(href)
+            elif is_internal_link(href, base_domain):
+                internal_links.append(href)
+
+        return (internal_links, facebook_links, instagram_links, youtube_links, linktree_links)
+    except Exception as e:
+        print(f"Error extracting links on {base_url}: {e}")
+        return [], [], [], [], []
+
+
+def process_website(page, url):
+    print(f"\nProcessing links for {url}")
+    (internal_links, facebook_links, instagram_links, youtube_links, linktree_links) = extract_links_with_playwright(
+        page, url)
+
+    MAX_INTERNAL_LINKS, MAX_FACEBOOK_LINKS = 30, 15
+    MAX_INSTAGRAM_LINKS, MAX_YOUTUBE_LINKS, MAX_LINKTREE_LINKS = 15, 10, 10
+
+    internal_emails, facebook_emails, instagram_emails, youtube_emails, linktree_emails = set(), set(), set(), set(), set()
+
+    for i, link in enumerate(internal_links):
+        if i >= MAX_INTERNAL_LINKS: break
+        if stop_event.is_set(): break  # Checking global stop flag
+        try:
+            apply_stealth_scripts(page)
+            if goto_with_retry(page, link) and not is_page_blocked(page):
+                human_mouse_move(page)
+                human_scroll(page)
+                internal_emails.update(extract_emails_with_waits_and_decoding(page))
+        except Exception:
+            pass
+
+    for i, link in enumerate(facebook_links):
+        if i >= MAX_FACEBOOK_LINKS: break
+        if stop_event.is_set(): break
+        try:
+            facebook_emails.update(get_emails_without_login(link))
+            base_link = link.split('?')[0].rstrip('/')
+            if "profile.php" in base_link:
+                about_url = (
+                    link + "&sk=about_contact_and_basic_info" if "?" in link else link + "?sk=about_contact_and_basic_info")
+            elif "/about" not in base_link:
+                about_url = f"{base_link}/about_contact_and_basic_info"
+            else:
+                about_url = base_link
+
+            apply_stealth_scripts(page)
+            goto_with_retry(page, about_url)
+            human_mouse_move(page)
+            time.sleep(random.uniform(4.0, 6.0))
+            page.evaluate("window.scrollBy(0, 400);")
+            time.sleep(random.uniform(2.0, 3.0))
+            facebook_emails.update(extract_emails_with_waits_and_decoding(page))
+        except Exception:
+            pass
+
+    for i, link in enumerate(instagram_links):
+        if i >= MAX_INSTAGRAM_LINKS: break
+        if stop_event.is_set(): break
+        try:
+            instagram_emails.update(get_emails_without_login(link))
+            apply_stealth_scripts(page)
+            goto_with_retry(page, link)
+            human_mouse_move(page)
+            time.sleep(random.uniform(4.0, 6.0))
+            instagram_emails.update(extract_emails_with_waits_and_decoding(page))
+            try:
+                post_elements = page.locator(
+                    "//a[contains(@href, '/p/') or contains(@href, '/reel/')]").element_handles()
+                post_urls = []
+                for el in post_elements:
+                    href = el.get_attribute('href')
+                    if href and href not in post_urls:
+                        post_urls.append(href)
+                    if len(post_urls) >= 4:
+                        break
+                for post_url in post_urls:
+                    apply_stealth_scripts(page)
+                    goto_with_retry(page, post_url)
+                    human_mouse_move(page)
+                    time.sleep(random.uniform(3.0, 5.0))
+                    instagram_emails.update(extract_emails_with_waits_and_decoding(page))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    for i, link in enumerate(youtube_links):
+        if i >= MAX_YOUTUBE_LINKS: break
+        if stop_event.is_set(): break
+        try:
+            apply_stealth_scripts(page)
+            goto_with_retry(page, link)
+            human_mouse_move(page)
+            time.sleep(random.uniform(6.0, 9.0))
+            try:
+                for _ in range(3):
+                    page.evaluate(f"window.scrollBy(0, {random.randint(200, 350)});")
+                    time.sleep(random.uniform(1.0, 2.0))
+                time.sleep(random.uniform(1.5, 2.5))
+                page.evaluate("window.scrollTo(0, 0);")
+                time.sleep(random.uniform(2.0, 3.5))
+            except Exception:
+                pass
+            try:
+                more_btn = page.locator(
+                    "//*[@id='page-header']//span[contains(text(), '...more')] | "
+                    "//meta[@itemprop='description']/parent::*//span[contains(text(), '...more')] | "
+                    "//*[@id='description-container']//span[contains(text(), '...more')]"
+                ).first
+                more_btn.hover()
+                time.sleep(random.uniform(1.0, 2.0))
+                more_btn.click()
+                time.sleep(random.uniform(3.0, 4.5))
+            except Exception:
+                pass
+            try:
+                view_email_btn = page.locator(
+                    "//*[contains(text(), 'View email address') or contains(@aria-label, 'View email')]").first
+                view_email_btn.hover()
+                time.sleep(random.uniform(1.5, 3.0))
+                view_email_btn.click()
+                time.sleep(random.uniform(4.0, 6.0))
+                try:
+                    captcha_iframe = page.frame_locator(
+                        "//iframe[contains(@src, 'recaptcha') or contains(@title, 'reCAPTCHA')]").first
+                    checkbox = captcha_iframe.locator("#recaptcha-anchor")
+                    checkbox.hover()
+                    time.sleep(random.uniform(1.5, 2.5))
+                    checkbox.click()
+                    is_auto_verified = False
+                    for _ in range(10):
+                        if checkbox.get_attribute("aria-checked") == "true":
+                            is_auto_verified = True
+                            break
+                        time.sleep(1)
+                    if is_auto_verified:
+                        time.sleep(random.uniform(2.0, 3.5))
+                        try:
+                            submit_btn = page.locator(
+                                "//button[contains(@aria-label, 'Submit') or .//span[text()='Submit']] | "
+                                "//*[@id='submit-btn']"
+                            ).first
+                            submit_btn.hover()
+                            time.sleep(random.uniform(1.0, 2.0))
+                            submit_btn.click()
+                            time.sleep(random.uniform(5.0, 7.0))
+                        except Exception:
+                            pass
+                    else:
+                        continue
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            youtube_emails.update(extract_emails_with_waits_and_decoding(page))
+        except Exception:
+            pass
+
+    for i, link in enumerate(linktree_links):
+        if i >= MAX_LINKTREE_LINKS: break
+        if stop_event.is_set(): break
+        try:
+            apply_stealth_scripts(page)
+            goto_with_retry(page, link)
+            human_mouse_move(page)
+            linktree_emails.update(extract_emails_with_waits_and_decoding(page))
+            linktree_emails.update(extract_linktree_specific_emails(page))
+        except Exception:
+            pass
+
+    return (
+        list(internal_emails), list(facebook_emails), list(instagram_emails), list(youtube_emails),
+        list(linktree_emails))
+
+
+def manual_social_login(platform_name, login_url, check_url, cookie_file):
+    user_data_dir = os.path.join(os.getcwd(), f"{platform_name}_Profile")
+    with sync_playwright() as p:
+        print(f"\n[*] Launching persistent browser for {platform_name}...")
+        context = p.chromium.launch_persistent_context(
+            user_data_dir=user_data_dir,
+            headless=False,
+            accept_downloads=False,  # Block auto-downloads
+            args=[
+                "--disable-notifications",
+                "--disable-blink-features=AutomationControlled",
+                "--disable-features=DownloadUI,ProtocolHandlerRegistry"  # Disable external app handlers
+            ],
+            viewport={"width": 1366, "height": 768}
+        )
+
+        # Block external apps (Outlook, Skype, etc.)
+        context.route(re.compile(r"^(mailto|tel|intent):", re.IGNORECASE), lambda route: route.abort())
+
+        page = context.pages[0] if context.pages else context.new_page()
+
+        def is_currently_logged_in():
+            try:
+                page.wait_for_timeout(4000)
+                if platform_name == "Facebook":
+                    return page.locator(
+                        "div[aria-label='Account'], svg[aria-label='Your profile'], a[aria-label='Home']").count() > 0
+                elif platform_name == "Instagram":
+                    return page.locator("svg[aria-label='Home'], a[href='/explore/']").count() > 0
+                elif platform_name == "YouTube":
+                    return page.locator("button#avatar-btn, img[alt^='Avatar image']").count() > 0
+            except Exception:
+                pass
+            return False
+
+        page.goto(check_url, timeout=60000, wait_until="domcontentloaded")
+        is_logged_in = is_currently_logged_in()
+
+        if is_logged_in:
+            print(f"  [+] {platform_name} session VALID — skipping login.")
+        else:
+            page.goto(login_url)
+            while not is_logged_in:
+                print(f"\n  Navigating to {platform_name} login...")
+                print("\n*******************************************************")
+                print(f"  1. Please log into {platform_name} in the opened window.")
+                print("  2. Complete any 2FA if prompted.")
+                print("  3. Wait until you see your home feed...")
+                print("*******************************************************\n")
+
+                input(f">>> PRESS ENTER ONCE YOU SEE YOUR {platform_name.upper()} HOME FEED <<<")
+
+                print(f"  [*] Verifying {platform_name} login status...")
+                if check_url.strip('/') not in page.url:
+                    page.goto(check_url, timeout=60000, wait_until="domcontentloaded")
+
+                is_logged_in = is_currently_logged_in()
+                if not is_logged_in:
+                    print(f"  [-] Login NOT confirmed for {platform_name}. Feed elements not found. Please try again.")
+
+        cookies = context.cookies()
+        with open(cookie_file, "wb") as f:
+            pickle.dump(cookies, f)
+        print(f"  [+] {platform_name} session saved and verified!")
+        context.close()
+
+
+def process_url_queue(url_queue, thread_id):
+    global processed_count, total_urls
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=False,
+            args=[
+                "--disable-notifications",
+                "--disable-features=DownloadUI,ProtocolHandlerRegistry"  # Block handlers in incognito
+            ]
+        )
+        all_cookies = []
+        for c_file in ["fb_cookies.pkl", "ig_cookies.pkl", "yt_cookies.pkl"]:
+            if os.path.exists(c_file):
+                try:
+                    with open(c_file, "rb") as f:
+                        all_cookies.extend(pickle.load(f))
+                except Exception:
+                    pass
+        context = create_stealth_context(browser, cookies=all_cookies if all_cookies else None)
+        page = context.new_page()
+        apply_stealth_scripts(page)
+
+        # Flag check: loop tab tak chalega jab tak queue empty na ho aur manual stop trigger na hua ho
+        while not url_queue.empty() and not stop_event.is_set():
+            url = url_queue.get()
+            try:
+                print(f"\nThread {thread_id}: Processing URL: {url}")
+                with dict_lock:
+                    website_email_dict[url] = {
+                        "direct": [], "selenium_internal": [], "search_engine": [],
+                        "facebook": [], "instagram": [], "youtube": [], "linktree": []
+                    }
+                apply_stealth_scripts(page)
+                if not goto_with_retry(page, url) or is_page_blocked(page):
+                    continue
+
+                human_mouse_move(page)
+                direct_emails_visible = scrape_emails_from_page_source(page.content())
+                human_scroll(page)
+                direct_emails_hidden = scrape_emails_from_page_source(page.content())
+                direct_emails = list(set(direct_emails_visible + direct_emails_hidden))
+
+                with dict_lock:
+                    website_email_dict[url]["direct"].extend(direct_emails)
+
+                (selenium_internal_emails, facebook_emails, instagram_emails, youtube_emails,
+                 linktree_emails) = process_website(page, url)
+
+                with dict_lock:
+                    website_email_dict[url]["selenium_internal"].extend(selenium_internal_emails)
+                    website_email_dict[url]["facebook"].extend(facebook_emails)
+                    website_email_dict[url]["instagram"].extend(instagram_emails)
+                    website_email_dict[url]["youtube"].extend(youtube_emails)
+                    website_email_dict[url]["linktree"].extend(linktree_emails)
+
+                if stop_event.is_set(): break  # Stop inner loop search engine check if stopped
+
+                query = f"{url} email".replace(' ', '+')
+                search_engines = {
+                    "Yahoo": "https://search.yahoo.com/search?p=",
+                    "Bing": "https://www.bing.com/search?q=",
+                    "DuckDuckGo": "https://duckduckgo.com/?q=",
+                    "AOL": "https://search.aol.com/aol/search?q=",
+                    "Ecosia": "https://www.ecosia.org/search?q=",
+                    "Excite": "https://results.excite.com/serp?q=",
+                }
+                for engine_name, engine_url in search_engines.items():
+                    try:
+                        if stop_event.is_set(): break
+                        apply_stealth_scripts(page)
+                        if goto_with_retry(page, f"{engine_url}{query}", timeout=45000):
+                            human_mouse_move(page)
+                            se_emails = scrape_emails_from_page_source(page.content())
+                            with dict_lock:
+                                website_email_dict[url]["search_engine"].extend(se_emails)
+                    except Exception:
+                        pass
+            except Exception as e:
+                print(f"Thread {thread_id} failed on {url}: {e}")
+            finally:
+                with dict_lock:
+                    processed_count += 1
+                    pending = url_queue.qsize()
+                    print(f"\n--- [UPDATE] Processed: {processed_count}/{total_urls} | Pending in queue: {pending} ---")
+
+                # --- LIVE SAVE PER URL ---
+                save_live_backup()
+
+                url_queue.task_done()
+
+        browser.close()
+
+
+# --- MAIN EXECUTION ---
+if __name__ == "__main__":
+    urls_string = """
+http://tcmclinic1.com
+http://www.wellbodyclinic.org
+    """
+    urls = [u.strip() for u in urls_string.strip().split('\n') if u.strip()]
+    total_urls = len(urls)
+
+    # ❌ MAIN NE YAHAN SE 'live_backup.pkl' KO LOAD KARNE WALA AUR SKIP KARNE WALA CODE HATA DIYA HAI ❌
+
+    url_queue = Queue()
+    for url in urls:
+        url_queue.put(url)  # Ab har bar fresh list dalegi aur zero se shuru hoga
+
+    if url_queue.empty():
+        print("\n[!] No URLs to process. Please add URLs to 'urls_string'.")
+    else:
+        manual_social_login("Facebook", "https://www.facebook.com/login", "https://www.facebook.com/", "fb_cookies.pkl")
+        manual_social_login("Instagram", "https://www.instagram.com/accounts/login/", "https://www.instagram.com/",
+                            "ig_cookies.pkl")
+        manual_social_login("YouTube", "https://accounts.google.com/ServiceLogin?service=youtube",
+                            "https://www.youtube.com/", "yt_cookies.pkl")
+
+        print(f"\nStarting execution for {url_queue.qsize()} pending websites out of {total_urls} total...")
+        start_time = time.time()
+
+        num_threads = 10
+        threads = []
+        for i in range(num_threads):
+            t = threading.Thread(target=process_url_queue, args=(url_queue, i + 1))
+            t.daemon = True
+            t.start()
+            threads.append(t)
+
+        # --- KEYBOARD INTERRUPT / MANUAL STOP HANDLING ---
+        try:
+            while any(t.is_alive() for t in threads):
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\n\n[!] ======= MANUAL STOP DETECTED (Ctrl+C) =======")
+            print("[!] Halting all threads and saving current progress...")
+            stop_event.set()  # Threads ko notify karega k aur URL na kholain
+            save_live_backup()  # Fauran data save karega
+            print("[!] Generating Excel report for data processed so far...\n")
+        # --------------------------------------------------
+
+    # --- DATA PROCESSING & EXCEL GENERATION ---
+    if website_email_dict:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append([
+            "Website", "Direct Emails", "Internal Page Emails", "Search Engine Emails",
+            "Facebook Emails", "Instagram Emails", "YouTube Emails", "Linktree Emails"
+        ])
+
+
+        def process_and_clean_emails(email_list, remove_set, keyword_filters):
+            cleaned_result = []
+            for email in filter_emails(email_list):
+                el = email.lower()
+                if el not in remove_set:
+                    if not any(el.startswith(kw.lower()) for kw in keyword_filters):
+                        cleaned_result.append(el)
+            return cleaned_result
+
+
+        for website, data in website_email_dict.items():
+            direct_emails = set(process_and_clean_emails(data["direct"], REMOVE_EMAILS_SET, KEYWORDS_TO_FILTER))
+
+            selenium_internal_emails = set(
+                process_and_clean_emails(data["selenium_internal"], REMOVE_EMAILS_SET, KEYWORDS_TO_FILTER))
+            selenium_internal_emails -= direct_emails
+
+            search_engine_emails = set(
+                process_and_clean_emails(data["search_engine"], REMOVE_EMAILS_SET, KEYWORDS_TO_FILTER))
+            search_engine_emails -= (direct_emails | selenium_internal_emails)
+
+            facebook_emails = process_and_clean_emails(data["facebook"], REMOVE_EMAILS_SET, KEYWORDS_TO_FILTER)
+            instagram_emails = process_and_clean_emails(data["instagram"], REMOVE_EMAILS_SET, KEYWORDS_TO_FILTER)
+            youtube_emails = process_and_clean_emails(data["youtube"], REMOVE_EMAILS_SET, KEYWORDS_TO_FILTER)
+            linktree_emails = process_and_clean_emails(data["linktree"], REMOVE_EMAILS_SET, KEYWORDS_TO_FILTER)
+
+            ws.append([
+                website,
+                ', '.join(sorted(direct_emails)),
+                ', '.join(sorted(selenium_internal_emails)),
+                ', '.join(sorted(search_engine_emails)),
+                ', '.join(facebook_emails),
+                ', '.join(instagram_emails),
+                ', '.join(youtube_emails),
+                ', '.join(linktree_emails)
+            ])
+
+        output_dir = os.path.join(os.path.expanduser('~'), 'Downloads')
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"USnotfoundweekenddata_{timestamp}.xlsx"
+        output_path = os.path.join(output_dir, filename)
+
+        if not os.path.exists(output_dir):
+            try:
+                os.makedirs(output_dir)
+            except Exception as e:
+                output_dir = os.getcwd()
+                output_path = os.path.join(output_dir, filename)
+
+        wb.save(output_path)
+
+        try:
+            end_time = time.time()
+            minutes, seconds = divmod(end_time - start_time, 60)
+        except NameError:
+            minutes, seconds = 0, 0
+
+        print("\n========================================================")
+        print("                    EXECUTION SUMMARY                   ")
+        print("========================================================")
+        print(f"Total Websites Provided : {total_urls}")
+        print(f"Total Websites Processed: {len(website_email_dict)}")
+        print(f"Total Time Taken        : {int(minutes)} min {seconds:.2f} sec")
+        print(f"Report successfully saved to: {output_path}")
+        print("========================================================")
+    else:
+        print("\n[!] No data was processed or saved. Exiting safely.")
